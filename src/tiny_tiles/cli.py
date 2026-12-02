@@ -138,7 +138,7 @@ def _parse_info(info: dict[str, Any], info_url: str) -> dict[str, Any]:
     try:
         width = int(info["width"])
         height = int(info["height"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         raise TinyTilesError(
             "【解析 info.json】缺少有效的 width 或 height 字段，"
             "无法确定整图尺寸。"
@@ -154,10 +154,23 @@ def _parse_info(info: dict[str, Any], info_url: str) -> dict[str, Any]:
         raise TinyTilesError(
             "【解析 info.json】缺少 id 或 @id 字段，无法拼接瓦片请求地址。"
         )
-    base = urljoin(info_url, base_value.strip()).rstrip("/")
+    try:
+        base = urljoin(info_url, base_value.strip()).rstrip("/")
+    except ValueError as exc:
+        raise TinyTilesError(
+            f"【解析 info.json】id 或 @id 不是有效的网址："
+            f"{base_value!r}，原因：{exc}。"
+        ) from None
 
     context = info.get("@context")
-    context_text = " ".join(context) if isinstance(context, list) else str(context or "")
+    if isinstance(context, list):
+        context_text = " ".join(
+            item for item in context if isinstance(item, str)
+        )
+    elif isinstance(context, str):
+        context_text = context
+    else:
+        context_text = ""
     image_type = str(info.get("type", ""))
     if image_type == "ImageService3" or (
         image_type != "ImageService2" and "/3/" in context_text
@@ -181,7 +194,7 @@ def _positive_int(value: Any) -> int | None:
         return None
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if number > 0 else None
 
