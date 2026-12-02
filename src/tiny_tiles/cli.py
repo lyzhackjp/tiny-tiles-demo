@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import io
-import math
 import sys
 import time
 from pathlib import Path
@@ -11,6 +10,8 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import requests
 from PIL import Image, UnidentifiedImageError
+
+from .tiles import compute_tile_grid
 
 Image.MAX_IMAGE_PIXELS = None
 
@@ -291,57 +292,47 @@ def _download_tiles(
     height = parsed["height"]
     base = parsed["base"]
 
-    scaled_width = math.ceil(width / scale_factor)
-    scaled_height = math.ceil(height / scale_factor)
-    columns = math.ceil(scaled_width / tile_width)
-    rows = math.ceil(scaled_height / tile_height)
-    total = columns * rows
+    try:
+        grid = compute_tile_grid(
+            width, height, tile_width, tile_height, scale_factor
+        )
+    except ValueError as exc:
+        raise TinyTilesError(f"【计算瓦片】{exc}") from None
 
-    canvas = Image.new("RGB", (scaled_width, scaled_height), (255, 255, 255))
+    total = len(grid.tiles)
+    canvas = Image.new(
+        "RGB", (grid.scaled_width, grid.scaled_height), (255, 255, 255)
+    )
     done = 0
     finished = False
     try:
-        for row in range(rows):
-            for column in range(columns):
-                x_scaled = column * tile_width
-                y_scaled = row * tile_height
-                out_width = min(tile_width, scaled_width - x_scaled)
-                out_height = min(tile_height, scaled_height - y_scaled)
-
-                x = x_scaled * scale_factor
-                y = y_scaled * scale_factor
-                region_width = min(out_width * scale_factor, width - x)
-                region_height = min(out_height * scale_factor, height - y)
-                if region_width <= 0 or region_height <= 0:
-                    raise TinyTilesError(
-                        "【计算瓦片】第 "
-                        f"{row + 1} 行第 {column + 1} 列超出图像范围，"
-                        "info.json 的尺寸或瓦片配置可能不一致。"
-                    )
-
-                region = f"{x},{y},{region_width},{region_height}"
-                size = f"{out_width},{out_height}"
-                url = f"{base}/{region}/{size}/0/default.jpg"
-                response = _request(
-                    session,
-                    url,
-                    step="下载瓦片",
-                    timeout=timeout,
-                    attempts=attempts,
-                    accept="image/*",
+        for tile in grid.tiles:
+            region = (
+                f"{tile.region_x},{tile.region_y},"
+                f"{tile.region_width},{tile.region_height}"
+            )
+            size = f"{tile.width},{tile.height}"
+            url = f"{base}/{region}/{size}/0/default.jpg"
+            response = _request(
+                session,
+                url,
+                step="下载瓦片",
+                timeout=timeout,
+                attempts=attempts,
+                accept="image/*",
+            )
+            image = _open_image(response.content, step="下载瓦片", url=url)
+            if image.size != (tile.width, tile.height):
+                raise TinyTilesError(
+                    "【下载瓦片】第 "
+                    f"{tile.row + 1} 行第 {tile.column + 1} 列尺寸不符："
+                    f"期望 {tile.width}×{tile.height}，"
+                    f"实际 {image.size[0]}×{image.size[1]}，网址：{url}"
                 )
-                image = _open_image(response.content, step="下载瓦片", url=url)
-                if image.size != (out_width, out_height):
-                    raise TinyTilesError(
-                        "【下载瓦片】第 "
-                        f"{row + 1} 行第 {column + 1} 列尺寸不符："
-                        f"期望 {out_width}×{out_height}，"
-                        f"实际 {image.size[0]}×{image.size[1]}，网址：{url}"
-                    )
-                canvas.paste(image.convert("RGB"), (x_scaled, y_scaled))
-                done += 1
-                sys.stderr.write(f"\r[下载瓦片] {done}/{total}   ")
-                sys.stderr.flush()
+            canvas.paste(image.convert("RGB"), (tile.x, tile.y))
+            done += 1
+            sys.stderr.write(f"\r[下载瓦片] {done}/{total}   ")
+            sys.stderr.flush()
         finished = True
     finally:
         if not finished:
